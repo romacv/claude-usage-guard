@@ -31,6 +31,7 @@
 # session, asking the lead to read get_usage.
 set -uo pipefail
 
+export RUBYOPT="-EUTF-8:UTF-8" # hooks may run with no locale: non-ASCII input would lose the session id
 DIR="$HOME/.claude/usage-guard"
 INPUT="$(cat 2>/dev/null)"
 VERDICT="$("$DIR/guard.sh" 2>/dev/null)"

@@ -19,6 +19,7 @@
 # fail-safe deny.
 set -uo pipefail
 
+export RUBYOPT="-EUTF-8:UTF-8" # hooks may run with no locale: non-ASCII input would lose the session id
 DIR="$HOME/.claude/usage-guard"
 INPUT="$(cat 2>/dev/null)" # transcript_path, and subagent_type: Codex spends its own quota
 TRANSCRIPT_PATH="$(printf '%s' "$INPUT" | ruby -rjson -e 'puts((JSON.parse(STDIN.read)["transcript_path"] rescue "").to_s)' 2>/dev/null)"
