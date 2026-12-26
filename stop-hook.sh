@@ -12,7 +12,10 @@
 #     lead gets exactly one turn to execute it, then stops and stays idle until
 #     the resume cron fires — no /loop, no OS scheduler needed;
 #   - breach, standdown already in progress (resume.json exists): warns only, so
-#     the injected directive fires once per standdown, never in a busy loop.
+#     the injected directive fires once per standdown, never in a busy loop;
+#   - nothing left to resume: the lead writes an idle checkpoint (empty lead_task
+#     and resume_cron_id) and schedules nothing. New work in that session drops the
+#     idle checkpoint at its first tool call, so it stands down like any other.
 #
 # On a breach the session transcript's most recent non-sidechain assistant
 # entry names the model that served the session: /^claude-/i is native,
@@ -91,6 +94,12 @@ rescue StandardError
   nil
 end
 
+# An idle checkpoint: the session stood down with nothing to resume, no job exists.
+idle = lambda do
+  r = (JSON.parse(File.read(resume)) rescue nil)
+  r.is_a?(Hash) && r.key?("lead_task") && r["lead_task"].to_s.strip.empty? && r["resume_cron_id"].to_s.strip.empty?
+end
+
 # Which model served this session's latest response — the hook input carries
 # no model field, so read the session transcript's most recent non-sidechain
 # assistant entry (the hook fires right after one, so the tail holds it; a
@@ -127,6 +136,7 @@ detect_model = lambda do
 end
 unless v["breach"]
   File.delete(marker) if v["reason"].nil? && File.exist?(marker)
+  File.delete(resume) if v["reason"].nil? && idle.()
   blind = File.join(dir, "blind#{suffix}.stamp")
   if v["reason"] && v["refresh"].to_s.match?(/\Ahttp_|\Abackoff\z/) && ENV["STOP_ACTIVE"] != "1" &&
      (!File.exist?(blind) || File.mtime(blind).to_i + 900 < now)
@@ -166,8 +176,13 @@ if v["model_kind"] == "custom"
 end
 
 if post
-  exit 0 if File.exist?(resume)
   nudge = File.join(dir, "nudge#{suffix}.stamp")
+  # A tool call over a minute after an idle checkpoint is new work: arm again.
+  if idle.() && File.mtime(resume).to_i + 60 < now
+    File.delete(resume)
+    File.delete(nudge) if File.exist?(nudge)
+  end
+  exit 0 if File.exist?(resume)
   episode = v["wake_at_epoch"].to_i.to_s
   exit 0 if File.exist?(nudge) && File.read(nudge).strip == episode
   File.write(nudge, episode)
@@ -232,7 +247,7 @@ breached_rems << v["remaining_7d"] if win.include?("7d")
 brem = breached_rems.compact.min
 
 out = {
-  "systemMessage" => "usage-guard: #{label} headroom #{pct.(brem)}% <= #{pct.(v["stop_at_remaining"])}% limit -- paused, resume #{resume_at}#{tag}."
+  "systemMessage" => "usage-guard: #{label} headroom #{pct.(brem)}% <= #{pct.(v["stop_at_remaining"])}% limit -- paused, #{idle.() ? "nothing to resume" : "resume #{resume_at}"}#{tag}."
 }
 
 # Inject exactly one directive per breach episode, latched so it never busy-loops.
@@ -244,8 +259,10 @@ unless File.exist?(resume) || stop_active
     "hookEventName" => event,
     "additionalContext" =>
       "usage-guard BREACH: #{label} headroom #{pct.(brem)}% <= #{pct.(v["stop_at_remaining"])}% limit#{tag}. " \
-      "Invoke the usage-guard skill and run its STANDDOWN protocol NOW, before any other work: PushNotification, then " \
-      "ALWAYS schedule the resume, even when you think nothing is left (RESUME ends silently on an empty lead_task). " \
+      "Invoke the usage-guard skill and run its STANDDOWN protocol NOW, before any other work. " \
+      "If his last request is finished and no agent or task of yours is running: no notification and no scheduled job, only " \
+      "write #{resume} with wake_at_epoch #{v["wake_at_epoch"].to_i} and empty lead_task and resume_cron_id, then end the turn, " \
+      "with no text if he already has the answer. Otherwise PushNotification, then schedule the resume. " \
       "If #{resume} already exists, delete the job its resume_cron_id names (resume_kind scheduled_task -> " \
       "delete_scheduled_task, cron -> CronDelete). Schedule a one-shot resume for ~1 min after the reset at #{resume_at}: " \
       "in the desktop app (mcp__scheduled-tasks available) create_scheduled_task with taskId " \
@@ -254,8 +271,8 @@ unless File.exist?(resume) || stop_active
       "local_ id (mcp__ccd_session_mgmt__get_session self) via mcp__ccd_session_mgmt__send_message; if that tool is missing, " \
       "refused or errors, and in the terminal, CronCreate a one-shot (recurring: false) whose prompt runs the RESUME protocol. " \
       "Checkpoint to #{resume} (session-scoped, exactly this path) with goal, wake_at_epoch, resume_cron_id, resume_kind " \
-      "(scheduled_task|cron), resume_retries 0 and lead_task: your unfinished work in full, or an empty string when his last " \
-      "request is finished. RESUME reads #{resume} and deletes #{resume} + #{marker} on completion. " \
+      "(scheduled_task|cron), resume_retries 0 and lead_task: your unfinished work in full. " \
+      "RESUME reads #{resume} and deletes #{resume} + #{marker} on completion. " \
       "Let running subagents finish; do not touch them. Then STOP and stay idle until the resume fires. " \
       "Reply one line: paused, resume #{resume_at}."
   }

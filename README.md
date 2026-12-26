@@ -84,8 +84,9 @@ Where the correctness lives:
   `config.json` are global, because they are account-wide by nature.
 - **Self-resume without an OS scheduler.** `additionalContext` on the Stop hook
   continues the conversation exactly once, giving the lead a turn to stand down
-  and schedule a one-shot resume for the reset. The resume is scheduled on every
-  stand-down; RESUME ends silently when nothing is left. In the desktop app that is a
+  and schedule a one-shot resume for the reset. With nothing left to resume no job
+  is scheduled: the lead writes an idle checkpoint, dropped by the hook once the
+  limits reset or at the first tool call of new work. In the desktop app the resume is a
   scheduled task (`create_scheduled_task`, stored on disk) that wakes the session
   by message, because the app stops sessions idle for ~4 h and a session cron
   dies with them; in the terminal, or when the scheduled task is refused, it is a
